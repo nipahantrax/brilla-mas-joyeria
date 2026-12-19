@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Plus+Jakarta+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="styles.css?v=20261219d" />
+  <link rel="stylesheet" href="styles.css?v=20261219e" />
 </head>
 <body>
   <!-- =====================================================================
@@ -832,6 +832,11 @@
             Añadir a mi selección
           </button>
         </div>
+
+        <div class="modal-admin-bar" id="modalAdminBar" hidden>
+          <button type="button" class="btn-admin-inline" id="modalEditProductBtn">Editar pieza</button>
+          <button type="button" class="btn-admin-inline btn-admin-inline--danger" id="modalDeleteProductBtn">Eliminar pieza</button>
+        </div>
       </div>
     </div>
   </div>
@@ -889,7 +894,7 @@
       </div>
 
       <form class="upload-form" id="uploadProductForm">
-        <span class="modal-eyebrow">Catálogo Brilla Más</span>
+        <span class="modal-eyebrow" id="uploadModalEyebrow">Catálogo Brilla Más</span>
         <h2 class="modal-title" id="uploadModalTitle">Añadir Nueva Pieza</h2>
 
         <div class="form-field">
@@ -938,6 +943,11 @@
         <div class="form-field">
           <label for="uploadMaterial">Material / Acabado</label>
           <input type="text" id="uploadMaterial" placeholder="Ej. Oro 18K · Circón Suizo" />
+        </div>
+
+        <div class="form-field">
+          <label for="uploadDisponible">Disponibilidad / Presentación</label>
+          <input type="text" id="uploadDisponible" placeholder="Disponible · Estuche champagne + tarjeta dedicada" />
         </div>
 
         <div class="form-field">
@@ -1021,8 +1031,8 @@
       <button type="button" class="modal-close" id="closeCategoryModalBtn" aria-label="Cerrar categorías">&times;</button>
       <div class="upload-form">
         <span class="modal-eyebrow">Gestión de catálogo</span>
-        <h2 class="modal-title" id="categoryModalTitle">Crear nueva categoría</h2>
-        <p class="modal-desc">Crea categorías nuevas con nombre y slug automático. Se reflejan al instante en el selector de joyas y en los filtros públicos.</p>
+        <h2 class="modal-title" id="categoryModalTitle">Administrar categorías</h2>
+        <p class="modal-desc">Crea, renombra o elimina categorías. Los cambios se reflejan al instante en los filtros y al editar o publicar joyas.</p>
 
         <form class="category-add-form" id="addCategoryForm">
           <div class="form-field">
@@ -1075,6 +1085,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="app.js?v=20261219d"></script>
+  <script src="app.js?v=20261219e"></script>
 </body>
 </html>

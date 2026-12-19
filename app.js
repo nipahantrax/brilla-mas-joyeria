@@ -241,6 +241,8 @@ const FALLBACK_PRODUCTS = [
 const STORAGE_KEYS = {
   BAG: 'sagrado_inquiry_bag',
   CUSTOM_CATEGORIES: 'brillamas_custom_categories',
+  HIDDEN_CATEGORIES: 'brillamas_hidden_categories',
+  RENAMED_CATEGORIES: 'brillamas_renamed_categories',
 };
 
 // Taxonomía completa de joyería fina para Brilla Más (incluye las 4 colecciones base + catálogo comercial completo)
@@ -305,12 +307,51 @@ function saveCustomCategories(list) {
   }
 }
 
+function loadHiddenCategories() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.HIDDEN_CATEGORIES);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((s) => typeof s === 'string' && s.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHiddenCategories(list) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.HIDDEN_CATEGORIES, JSON.stringify(list));
+  } catch {
+    // Ignorar si almacenamiento está restringido
+  }
+}
+
+function loadRenamedCategories() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.RENAMED_CATEGORIES);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveRenamedCategories(mapObj) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.RENAMED_CATEGORIES, JSON.stringify(mapObj));
+  } catch {
+    // Ignorar si almacenamiento está restringido
+  }
+}
+
 const state = {
   isAdmin: false,
   products: [...FALLBACK_PRODUCTS],
   remoteCategories: [],
   categoriesTableReady: false,
   customCategories: loadCustomCategories(),
+  hiddenCategories: loadHiddenCategories(),
+  renamedCategories: loadRenamedCategories(),
+  editingCategorySlug: null,
   showAllCategories: false,
   catalogSource: 'fallback',
   activeCategory: 'Todos',
@@ -323,10 +364,14 @@ const state = {
 
 function getAllCategories() {
   const seenByKey = new Map();
-  const addEntry = (value, label, slug, source) => {
+  const useRemoteSeeded = state.categoriesTableReady && state.remoteCategories.length > 0;
+  const hiddenSet = new Set(state.hiddenCategories.map((s) => s.toLowerCase()));
+
+  const addEntry = (value, label, slug, source, featured = false) => {
     const cleanVal = String(value || '').trim();
     if (!cleanVal) return;
     const cleanSlug = String(slug || slugifyCategory(cleanVal)).trim() || slugifyCategory(cleanVal);
+    if (!useRemoteSeeded && hiddenSet.has(cleanSlug.toLowerCase())) return;
     const key = cleanVal.toLowerCase();
     if (!seenByKey.has(key)) {
       const def = DEFAULT_CATEGORIES.find(
@@ -335,21 +380,42 @@ function getAllCategories() {
       seenByKey.set(key, {
         value: cleanVal,
         label: label || def?.label || cleanVal,
-        slug: def?.slug || cleanSlug,
-        featured: Boolean(def?.featured),
-        source: def ? 'default' : source,
+        slug: cleanSlug || def?.slug,
+        featured: Boolean(featured || def?.featured),
+        source: source || (def ? 'default' : 'custom'),
       });
     }
   };
 
-  DEFAULT_CATEGORIES.forEach((c) => addEntry(c.value, c.label, c.slug, 'default'));
-  // Categorías sincronizadas desde tabla public.categorias en Supabase
-  state.remoteCategories.forEach((c) => addEntry(c.nombre, c.nombre, c.slug, 'supabase'));
-  // Categorías descubiertas en registros de public.productos
+  if (useRemoteSeeded) {
+    state.remoteCategories.forEach((c) => {
+      const def = DEFAULT_CATEGORIES.find(
+        (d) => d.slug === c.slug || d.value.toLowerCase() === String(c.nombre || '').toLowerCase()
+      );
+      addEntry(c.nombre, def?.label || c.nombre, c.slug, 'supabase', def?.featured);
+    });
+  } else {
+    DEFAULT_CATEGORIES.forEach((c) => {
+      const renamed = state.renamedCategories[c.slug];
+      if (renamed && renamed.nombre) {
+        addEntry(renamed.nombre, renamed.nombre, renamed.slug || c.slug, 'custom', c.featured);
+      } else {
+        addEntry(c.value, c.label, c.slug, 'default', c.featured);
+      }
+    });
+    state.remoteCategories.forEach((c) => addEntry(c.nombre, c.nombre, c.slug, 'supabase'));
+  }
+
+  // Categorías descubiertas en registros de public.productos (por si alguna pieza apunta a una no listada)
   state.products.forEach((p) => {
-    addEntry(p.categoria, null, null, 'product');
+    const pCat = String(p.categoria || '').trim();
+    if (!pCat) return;
+    const pSlug = slugifyCategory(pCat);
+    if (hiddenSet.has(pSlug)) return;
+    addEntry(pCat, null, pSlug, 'product');
   });
-  // Categorías locales de respaldo
+
+  // Categorías locales adicionales si aún no están en Supabase
   state.customCategories.forEach((c) => addEntry(c.nombre, c.nombre, c.slug, 'custom'));
 
   return Array.from(seenByKey.values());
@@ -381,6 +447,10 @@ async function addNewCategory(rawName) {
 
   const slug = slugifyCategory(clean);
   if (!slug) return { ok: false, message: 'El nombre debe incluir letras o números.' };
+
+  // Si antes se ocultó localmente, restaurarla
+  state.hiddenCategories = state.hiddenCategories.filter((s) => s !== slug);
+  saveHiddenCategories(state.hiddenCategories);
 
   const all = getAllCategories();
   const existing = all.find(
@@ -415,6 +485,8 @@ async function addNewCategory(rawName) {
         if (!state.remoteCategories.some((c) => c.slug === data.slug)) {
           state.remoteCategories.push(data);
         }
+        state.customCategories = state.customCategories.filter((c) => c.slug !== data.slug);
+        saveCustomCategories(state.customCategories);
       }
     } catch {
       // Mantiene respaldo local si la tabla categorias aún no existe en Supabase
@@ -427,6 +499,112 @@ async function addNewCategory(rawName) {
   return { ok: true, existed: false, persistedRemote, value: clean, slug };
 }
 
+async function renameCategory(oldValue, oldSlug, rawNewName) {
+  const newName = String(rawNewName || '').trim().replace(/\s+/g, ' ');
+  if (!newName) return { ok: false, message: 'Escribe un nombre válido.' };
+  if (newName.length < 2) return { ok: false, message: 'Usa al menos 2 letras.' };
+
+  const newSlug = slugifyCategory(newName);
+  if (!newSlug) return { ok: false, message: 'El nombre debe incluir letras o números.' };
+
+  const all = getAllCategories();
+  const duplicate = all.find(
+    (c) =>
+      c.slug !== oldSlug &&
+      c.value.toLowerCase() !== String(oldValue || '').toLowerCase() &&
+      (c.value.toLowerCase() === newName.toLowerCase() || c.slug === newSlug)
+  );
+  if (duplicate) {
+    return { ok: false, message: `Ya existe la categoría "${duplicate.value}".` };
+  }
+
+  let persistedRemote = false;
+
+  // 1. Actualizar tabla public.categorias si está disponible
+  if (supabaseClient && state.isAdmin && state.categoriesTableReady) {
+    try {
+      const existingRemote = state.remoteCategories.find(
+        (c) => c.slug === oldSlug || String(c.nombre || '').toLowerCase() === String(oldValue || '').toLowerCase()
+      );
+      if (existingRemote) {
+        const { data, error } = await supabaseClient
+          .from('categorias')
+          .update({ nombre: newName, slug: newSlug })
+          .eq('slug', existingRemote.slug)
+          .select('slug, nombre, orden, is_custom, created_at')
+          .single();
+        if (error) throw error;
+        state.remoteCategories = state.remoteCategories.map((c) =>
+          c.slug === existingRemote.slug ? data : c
+        );
+        persistedRemote = true;
+      } else {
+        const { data, error } = await supabaseClient
+          .from('categorias')
+          .upsert({ slug: newSlug, nombre: newName, is_custom: true, orden: 200 }, { onConflict: 'slug' })
+          .select('slug, nombre, orden, is_custom, created_at')
+          .single();
+        if (!error && data) {
+          state.remoteCategories.push(data);
+          persistedRemote = true;
+        }
+      }
+    } catch (err) {
+      return { ok: false, message: err?.message || 'No se pudo actualizar la categoría en Supabase.' };
+    }
+  }
+
+  // 2. Actualizar también los productos que usaban el nombre anterior
+  const matchingProducts = state.products.filter(
+    (p) => String(p.categoria || '').toLowerCase() === String(oldValue || '').toLowerCase()
+  );
+
+  if (supabaseClient && state.isAdmin && matchingProducts.length > 0) {
+    try {
+      const { error: prodErr } = await supabaseClient
+        .from('productos')
+        .update({ categoria: newName, coleccion: newName })
+        .eq('categoria', oldValue);
+      if (prodErr) throw prodErr;
+    } catch (err) {
+      console.warn('No se pudieron actualizar productos de la categoría renombrada:', err?.message || err);
+    }
+  }
+
+  state.products = state.products.map((p) =>
+    String(p.categoria || '').toLowerCase() === String(oldValue || '').toLowerCase()
+      ? { ...p, categoria: newName, coleccion: newName }
+      : p
+  );
+
+  // 3. Actualizar estado local de respaldo (defaults renombradas / customCategories)
+  const defaultMatch = DEFAULT_CATEGORIES.find(
+    (d) => d.slug === oldSlug || d.value.toLowerCase() === String(oldValue || '').toLowerCase()
+  );
+  if (defaultMatch && !persistedRemote) {
+    state.renamedCategories[defaultMatch.slug] = { nombre: newName, slug: newSlug };
+    saveRenamedCategories(state.renamedCategories);
+  } else {
+    state.customCategories = state.customCategories.map((c) =>
+      c.slug === oldSlug || c.nombre.toLowerCase() === String(oldValue || '').toLowerCase()
+        ? { nombre: newName, slug: newSlug }
+        : c
+    );
+    saveCustomCategories(state.customCategories);
+  }
+
+  if (state.activeCategory.toLowerCase() === String(oldValue || '').toLowerCase()) {
+    state.activeCategory = newName;
+  }
+
+  state.editingCategorySlug = null;
+  renderFilterPills();
+  renderUploadCategoryOptions(newName);
+  renderCategoryManagerList();
+  renderCatalog();
+  return { ok: true, value: newName, slug: newSlug, persistedRemote, updatedProducts: matchingProducts.length };
+}
+
 async function removeCustomCategory(catValue, catSlug) {
   const target = String(catValue || '').toLowerCase();
   const slug = catSlug || slugifyCategory(catValue);
@@ -435,6 +613,26 @@ async function removeCustomCategory(catValue, catSlug) {
     (c) => c.nombre.toLowerCase() !== target && c.slug !== slug
   );
   saveCustomCategories(state.customCategories);
+
+  // Si es una categoría por defecto y no existe tabla remota activa, guardarla en ocultas
+  const defaultMatch = DEFAULT_CATEGORIES.find(
+    (d) => d.slug === slug || d.value.toLowerCase() === target
+  );
+  if (defaultMatch) {
+    if (!state.hiddenCategories.includes(defaultMatch.slug)) {
+      state.hiddenCategories.push(defaultMatch.slug);
+      saveHiddenCategories(state.hiddenCategories);
+    }
+    if (state.renamedCategories[defaultMatch.slug]) {
+      delete state.renamedCategories[defaultMatch.slug];
+      saveRenamedCategories(state.renamedCategories);
+    }
+  }
+  if (!state.hiddenCategories.includes(slug)) {
+    state.hiddenCategories.push(slug);
+    saveHiddenCategories(state.hiddenCategories);
+  }
+
   state.remoteCategories = state.remoteCategories.filter(
     (c) => c.slug !== slug && String(c.nombre || '').toLowerCase() !== target
   );
@@ -450,6 +648,7 @@ async function removeCustomCategory(catValue, catSlug) {
   if (state.activeCategory.toLowerCase() === target) {
     state.activeCategory = 'Todos';
   }
+  state.editingCategorySlug = null;
   renderFilterPills();
   renderUploadCategoryOptions();
   renderCategoryManagerList();
@@ -689,16 +888,55 @@ function renderCategoryManagerList() {
     .map((c) => {
       const count = countProductsInCategory(c.value);
       const isUserCreated = c.source === 'custom' || c.source === 'supabase';
-      const canRemove = isUserCreated && count === 0;
+      const isEditing = state.editingCategorySlug === c.slug;
+
+      if (isEditing) {
+        return `
+          <div class="category-manager-row ${isUserCreated ? 'category-manager-row--custom' : ''}">
+            <form class="category-row-edit-form" data-rename-cat-form data-old-value="${escapeHtml(c.value)}" data-old-slug="${escapeHtml(c.slug)}">
+              <input type="text" class="category-row-edit-input" value="${escapeHtml(c.value)}" maxlength="56" required aria-label="Nuevo nombre para ${escapeHtml(c.label)}" />
+              <div class="category-row-edit-footer">
+                <span class="category-row-meta" data-edit-slug-preview>slug: ${escapeHtml(c.slug)}</span>
+                <div class="category-row-edit-btns">
+                  <button type="button" class="btn-row-cancel" data-cancel-edit-cat>Cancelar</button>
+                  <button type="submit" class="btn-row-save">Guardar</button>
+                </div>
+              </div>
+            </form>
+          </div>
+        `;
+      }
+
       return `
-        <span class="category-chip ${isUserCreated ? 'category-chip--custom' : ''}" title="Slug: ${escapeHtml(c.slug)}">
-          <span>${escapeHtml(c.label)}${count > 0 ? ` (${count})` : ''}</span>
-          ${
-            canRemove
-              ? `<button type="button" class="category-chip-remove" data-remove-category="${escapeHtml(c.value)}" data-remove-slug="${escapeHtml(c.slug)}" aria-label="Quitar ${escapeHtml(c.label)}" title="Quitar categoría">&times;</button>`
-              : ''
-          }
-        </span>
+        <div class="category-manager-row ${isUserCreated ? 'category-manager-row--custom' : ''}">
+          <div class="category-row-info">
+            <span class="category-row-title">${escapeHtml(c.label)}</span>
+            <span class="category-row-meta">/${escapeHtml(c.slug)} · ${count} ${count === 1 ? 'joya' : 'joyas'}</span>
+          </div>
+          <div class="category-row-actions">
+            <button
+              type="button"
+              class="category-row-btn"
+              data-start-edit-cat="${escapeHtml(c.slug)}"
+              aria-label="Editar categoría ${escapeHtml(c.label)}"
+              title="Renombrar categoría"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="category-row-btn category-row-btn--danger"
+              data-remove-category="${escapeHtml(c.value)}"
+              data-remove-slug="${escapeHtml(c.slug)}"
+              data-remove-count="${count}"
+              aria-label="Eliminar categoría ${escapeHtml(c.label)}"
+              title="Eliminar categoría"
+            >&times;</button>
+          </div>
+        </div>
       `;
     })
     .join('');
@@ -784,8 +1022,18 @@ function renderCatalog() {
           <img src="${safeImg}" alt="${safeName}" loading="lazy" onerror="this.onerror=null;this.src='assets/packaging-brilla-mas.jpg';" />
           <span class="product-badge">${safeCol}</span>
           ${
-            p.isCustom && state.isAdmin
-              ? `<button type="button" class="product-delete-btn" data-delete-custom="${safeId}" aria-label="Eliminar ${safeName}" title="Eliminar pieza del catálogo">&times;</button>`
+            state.isAdmin
+              ? `
+                <div class="product-admin-actions">
+                  <button type="button" class="product-edit-btn" data-edit-product="${safeId}" aria-label="Editar ${safeName}" title="Editar joya">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 20h9" />
+                      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+                    </svg>
+                  </button>
+                  <button type="button" class="product-delete-btn" data-delete-product="${safeId}" aria-label="Eliminar ${safeName}" title="Eliminar joya">&times;</button>
+                </div>
+              `
               : ''
           }
         </div>
@@ -856,6 +1104,11 @@ function openProductModal(productId) {
   }
 
   refreshModalWhatsAppLink();
+
+  const modalAdminBar = document.getElementById('modalAdminBar');
+  if (modalAdminBar) {
+    modalAdminBar.hidden = !state.isAdmin;
+  }
 
   const backdrop = document.getElementById('productModal');
   backdrop.hidden = false;
@@ -1538,12 +1791,67 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   categoryManagerList?.addEventListener('click', async (e) => {
+    const startEditBtn = e.target.closest('[data-start-edit-cat]');
+    if (startEditBtn) {
+      state.editingCategorySlug = startEditBtn.dataset.startEditCat;
+      renderCategoryManagerList();
+      const input = categoryManagerList.querySelector('.category-row-edit-input');
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      return;
+    }
+
+    const cancelEditBtn = e.target.closest('[data-cancel-edit-cat]');
+    if (cancelEditBtn) {
+      state.editingCategorySlug = null;
+      renderCategoryManagerList();
+      return;
+    }
+
     const removeBtn = e.target.closest('[data-remove-category]');
     if (!removeBtn) return;
     const cat = removeBtn.dataset.removeCategory;
     const slug = removeBtn.dataset.removeSlug;
+    const count = Number(removeBtn.dataset.removeCount || '0');
+    const confirmMsg =
+      count > 0
+        ? `¿Eliminar la categoría "${cat}"?\n\nTiene ${count} ${count === 1 ? 'joya asignada' : 'joyas asignadas'}, que seguirán visibles en "Todas" hasta que las edites.`
+        : `¿Eliminar la categoría "${cat}" del catálogo?`;
+    if (!window.confirm(confirmMsg)) return;
+
     await removeCustomCategory(cat, slug);
-    showToast('Categoría quitada', `"${cat}" fue eliminada.`, false);
+    showToast('Categoría eliminada', `"${cat}" fue quitada de los filtros.`, false);
+  });
+
+  categoryManagerList?.addEventListener('input', (e) => {
+    const input = e.target.closest('.category-row-edit-input');
+    if (!input) return;
+    const form = input.closest('[data-rename-cat-form]');
+    const preview = form?.querySelector('[data-edit-slug-preview]');
+    if (preview) {
+      preview.textContent = `slug: ${slugifyCategory(input.value) || '—'}`;
+    }
+  });
+
+  categoryManagerList?.addEventListener('submit', async (e) => {
+    const form = e.target.closest('[data-rename-cat-form]');
+    if (!form) return;
+    e.preventDefault();
+    const oldVal = form.dataset.oldValue;
+    const oldSlug = form.dataset.oldSlug;
+    const input = form.querySelector('.category-row-edit-input');
+    const res = await renameCategory(oldVal, oldSlug, input?.value);
+    if (!res.ok) {
+      showToast('No se pudo renombrar', res.message, false);
+      return;
+    }
+    const extra =
+      res.updatedProducts > 0
+        ? ` (${res.updatedProducts} ${res.updatedProducts === 1 ? 'joya actualizada' : 'joyas actualizadas'})`
+        : '';
+    showToast(`Categoría actualizada a "${res.value}"`, `Slug: ${res.slug}${extra}`, false);
   });
 
   const toggleInlineNewCatBtn = document.getElementById('toggleInlineNewCatBtn');
@@ -1647,54 +1955,68 @@ document.addEventListener('DOMContentLoaded', () => {
     modalOccasionSelect.addEventListener('change', refreshModalWhatsAppLink);
   }
 
-  // Clic en tarjetas de producto o botón eliminar (tabla public.productos + Storage)
+  // Helpers de edición y borrado de productos (public.productos + Storage 'catalogo-joyas')
+  async function deleteProductById(idToDelete, triggerBtn = null) {
+    if (!state.isAdmin || !supabaseClient) return;
+    const targetProduct = state.products.find((p) => p.id === idToDelete);
+    if (!targetProduct) return;
+
+    const confirmed = window.confirm(
+      `¿Eliminar "${targetProduct.nombre}" (${targetProduct.id}) del catálogo${
+        extractStoragePathFromUrl(targetProduct.imagen_url) ? ' y su foto en Storage' : ''
+      }?`
+    );
+    if (!confirmed) return;
+
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      const { error: dbError } = await supabaseClient
+        .from('productos')
+        .delete()
+        .eq('id', idToDelete);
+
+      if (dbError) throw dbError;
+
+      const storagePath = extractStoragePathFromUrl(targetProduct.imagen_url);
+      if (storagePath) {
+        const { error: storageError } = await supabaseClient.storage
+          .from(CONFIG.SUPABASE_BUCKET)
+          .remove([storagePath]);
+        if (storageError) {
+          console.warn('Registro eliminado, pero no se pudo borrar la imagen en Storage:', storageError.message);
+        }
+      }
+
+      state.products = state.products.filter((p) => p.id !== idToDelete);
+      if (state.bag.some((item) => item.id === idToDelete)) {
+        state.bag = state.bag.filter((item) => item.id !== idToDelete);
+        saveBagToStorage();
+        updateBagUI(false);
+      }
+      closeProductModal();
+      renderCatalog();
+      renderCategoryManagerList();
+      showToast('Pieza eliminada', 'Se borró correctamente del catálogo.', false);
+    } catch (err) {
+      console.error('Error eliminando pieza:', err);
+      if (triggerBtn) triggerBtn.disabled = false;
+      showToast('No se pudo eliminar', err?.message || 'Revisa tu sesión admin e intenta de nuevo.', false);
+    }
+  }
+
+  // Clic en tarjetas de producto o acciones Admin (editar / eliminar cualquier pieza)
   document.addEventListener('click', async (e) => {
-    const deleteBtn = e.target.closest('[data-delete-custom]');
+    const editBtn = e.target.closest('[data-edit-product]');
+    if (editBtn) {
+      e.stopPropagation();
+      openEditProductModal(editBtn.dataset.editProduct);
+      return;
+    }
+
+    const deleteBtn = e.target.closest('[data-delete-product]');
     if (deleteBtn) {
       e.stopPropagation();
-      if (!state.isAdmin || !supabaseClient) return;
-
-      const idToDelete = deleteBtn.dataset.deleteCustom;
-      const targetProduct = state.products.find((p) => p.id === idToDelete);
-      if (!targetProduct) return;
-
-      const confirmed = window.confirm(
-        `¿Eliminar "${targetProduct.nombre}" del catálogo y su imagen guardada?`
-      );
-      if (!confirmed) return;
-
-      deleteBtn.disabled = true;
-      try {
-        const { error: dbError } = await supabaseClient
-          .from('productos')
-          .delete()
-          .eq('id', idToDelete);
-
-        if (dbError) throw dbError;
-
-        const storagePath = extractStoragePathFromUrl(targetProduct.imagen_url);
-        if (storagePath) {
-          const { error: storageError } = await supabaseClient.storage
-            .from(CONFIG.SUPABASE_BUCKET)
-            .remove([storagePath]);
-          if (storageError) {
-            console.warn('Registro eliminado, pero no se pudo borrar la imagen en Storage:', storageError.message);
-          }
-        }
-
-        state.products = state.products.filter((p) => p.id !== idToDelete);
-        if (state.bag.some((item) => item.id === idToDelete)) {
-          state.bag = state.bag.filter((item) => item.id !== idToDelete);
-          saveBagToStorage();
-          updateBagUI(false);
-        }
-        renderCatalog();
-        showToast('Pieza eliminada', 'Se borró del catálogo y del almacenamiento.', false);
-      } catch (err) {
-        console.error('Error eliminando pieza:', err);
-        deleteBtn.disabled = false;
-        showToast('No se pudo eliminar', err?.message || 'Revisa tu sesión admin e intenta de nuevo.', false);
-      }
+      await deleteProductById(deleteBtn.dataset.deleteProduct, deleteBtn);
       return;
     }
 
@@ -1845,9 +2167,11 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Subida de nuevas piezas al catálogo (Storage 'catalogo-joyas' + tabla public.productos)
+  // Subida y edición de piezas del catálogo (Storage 'catalogo-joyas' + tabla public.productos)
   const uploadModal = document.getElementById('uploadModal');
   const uploadForm = document.getElementById('uploadProductForm');
+  const uploadModalEyebrow = document.getElementById('uploadModalEyebrow');
+  const uploadModalTitle = document.getElementById('uploadModalTitle');
   const uploadFileInput = document.getElementById('uploadImageFile');
   const uploadUrlInput = document.getElementById('uploadImageUrl');
   const uploadPreviewImg = document.getElementById('uploadPreviewImg');
@@ -1859,6 +2183,8 @@ document.addEventListener('DOMContentLoaded', () => {
   let pendingImageContentType = '';
   let pendingImageExt = '';
   let pendingPreviewObjectUrl = '';
+  let editingProductId = null;
+  let editingOriginalImageUrl = '';
 
   function clearPendingImage() {
     if (pendingPreviewObjectUrl) {
@@ -1887,7 +2213,77 @@ document.addEventListener('DOMContentLoaded', () => {
       openAdminLoginModal();
       return;
     }
+    editingProductId = null;
+    editingOriginalImageUrl = '';
+    uploadForm.reset();
+    clearPendingImage();
+    setUploadPreview('');
+    if (uploadModalEyebrow) uploadModalEyebrow.textContent = 'Catálogo Brilla Más';
+    if (uploadModalTitle) uploadModalTitle.textContent = 'Añadir Nueva Pieza';
+    if (uploadSubmitSpan) uploadSubmitSpan.textContent = 'Publicar en el catálogo';
+    const dispInput = document.getElementById('uploadDisponible');
+    if (dispInput) dispInput.value = 'Disponible · Estuche champagne + tarjeta dedicada';
     renderUploadCategoryOptions();
+    if (inlineNewCatBox) inlineNewCatBox.hidden = true;
+    uploadModal.hidden = false;
+    uploadModal.setAttribute('aria-hidden', 'false');
+    requestAnimationFrame(() => uploadModal.classList.add('is-open'));
+    document.body.style.overflow = 'hidden';
+  }
+
+  function openEditProductModal(productId) {
+    if (!state.isAdmin) {
+      openAdminLoginModal();
+      return;
+    }
+    const product = state.products.find((p) => p.id === productId);
+    if (!product) return;
+
+    closeProductModal();
+    editingProductId = product.id;
+    editingOriginalImageUrl = product.imagen_url || '';
+    clearPendingImage();
+    uploadForm.reset();
+
+    if (uploadModalEyebrow) uploadModalEyebrow.textContent = `Editando · ${product.id}`;
+    if (uploadModalTitle) uploadModalTitle.textContent = 'Editar Pieza';
+    if (uploadSubmitSpan) uploadSubmitSpan.textContent = 'Guardar cambios';
+
+    document.getElementById('uploadName').value = product.nombre || '';
+    const tipoSelect = document.getElementById('uploadTipo');
+    if (tipoSelect) {
+      const hasTipo = Array.from(tipoSelect.options).some((opt) => opt.value === product.tipo);
+      if (!hasTipo && product.tipo) {
+        const opt = document.createElement('option');
+        opt.value = product.tipo;
+        opt.textContent = product.tipo;
+        tipoSelect.appendChild(opt);
+      }
+      tipoSelect.value = product.tipo || 'Anillos';
+    }
+
+    renderUploadCategoryOptions(product.categoria);
+    const catSelect = document.getElementById('uploadCategory');
+    if (catSelect && product.categoria) {
+      const hasCat = Array.from(catSelect.options).some((opt) => opt.value === product.categoria);
+      if (!hasCat) {
+        const opt = document.createElement('option');
+        opt.value = product.categoria;
+        opt.textContent = product.categoria;
+        catSelect.appendChild(opt);
+      }
+      catSelect.value = product.categoria;
+    }
+
+    document.getElementById('uploadMaterial').value = product.material || '';
+    const dispInput = document.getElementById('uploadDisponible');
+    if (dispInput) dispInput.value = product.disponible || '';
+    document.getElementById('uploadDesc').value = product.descripcion || '';
+
+    const isAbsoluteUrl = /^https?:\/\//i.test(product.imagen_url || '');
+    uploadUrlInput.value = isAbsoluteUrl ? product.imagen_url : '';
+    setUploadPreview(product.imagen_url || '');
+
     if (inlineNewCatBox) inlineNewCatBox.hidden = true;
     uploadModal.hidden = false;
     uploadModal.setAttribute('aria-hidden', 'false');
@@ -1901,6 +2297,9 @@ document.addEventListener('DOMContentLoaded', () => {
     uploadModal.setAttribute('aria-hidden', 'true');
     setTimeout(() => {
       uploadModal.hidden = true;
+      editingProductId = null;
+      editingOriginalImageUrl = '';
+      clearPendingImage();
       document.body.style.overflow = '';
     }, 240);
   }
@@ -2036,10 +2435,14 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
+    const isEditing = Boolean(editingProductId);
     const nombre = document.getElementById('uploadName').value.trim();
     const tipo = document.getElementById('uploadTipo')?.value || 'Anillos';
     const categoria = document.getElementById('uploadCategory').value;
     const material = document.getElementById('uploadMaterial').value.trim() || 'Plata Ley 925';
+    const disponible =
+      document.getElementById('uploadDisponible')?.value.trim() ||
+      'Disponible · Estuche champagne + tarjeta dedicada';
     const descripcion =
       document.getElementById('uploadDesc').value.trim() ||
       'Pieza real de Brilla Más, incluye estuche champagne y tarjeta de dedicatoria.';
@@ -2052,17 +2455,25 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const newId = `BM-C${Date.now().toString(36).toUpperCase()}`;
+    const targetId = isEditing ? editingProductId : `BM-C${Date.now().toString(36).toUpperCase()}`;
     let uploadedStoragePath = null;
-    let finalImageUrl = manualUrl || FALLBACK_PRODUCTS[0].imagen_url;
+    let finalImageUrl = isEditing
+      ? manualUrl || editingOriginalImageUrl || FALLBACK_PRODUCTS[0].imagen_url
+      : manualUrl || FALLBACK_PRODUCTS[0].imagen_url;
 
     if (uploadSubmitBtn) uploadSubmitBtn.disabled = true;
-    if (uploadSubmitSpan) uploadSubmitSpan.textContent = pendingImageBlob ? 'Subiendo foto...' : 'Publicando...';
+    if (uploadSubmitSpan) {
+      uploadSubmitSpan.textContent = pendingImageBlob
+        ? 'Subiendo foto...'
+        : isEditing
+          ? 'Guardando...'
+          : 'Publicando...';
+    }
 
     try {
       if (pendingImageBlob) {
         const randSuffix = Math.random().toString(36).slice(2, 8);
-        const storagePath = `joyas/${newId.toLowerCase()}-${randSuffix}.${pendingImageExt}`;
+        const storagePath = `joyas/${targetId.toLowerCase()}-${randSuffix}.${pendingImageExt}`;
         const { error: uploadError } = await supabaseClient.storage
           .from(CONFIG.SUPABASE_BUCKET)
           .upload(storagePath, pendingImageBlob, {
@@ -2084,53 +2495,111 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (uploadSubmitSpan) uploadSubmitSpan.textContent = 'Guardando joya...';
 
-      const rowToInsert = {
-        id: newId,
-        nombre,
-        categoria,
-        tipo,
-        coleccion: categoria,
-        material,
-        descripcion,
-        imagen_url: finalImageUrl,
-        disponible: 'Disponible · Estuche champagne + tarjeta dedicada',
-        is_custom: true,
-        orden: 0,
-      };
+      if (isEditing) {
+        const updatePayload = {
+          nombre,
+          categoria,
+          tipo,
+          coleccion: categoria,
+          material,
+          descripcion,
+          imagen_url: finalImageUrl,
+          disponible,
+        };
 
-      const { data: insertedRow, error: insertError } = await supabaseClient
-        .from('productos')
-        .insert(rowToInsert)
-        .select(
-          'id, nombre, categoria, tipo, coleccion, material, descripcion, imagen_url, disponible, is_custom, orden, created_at'
-        )
-        .single();
+        const { data: updatedRow, error: updateError } = await supabaseClient
+          .from('productos')
+          .update(updatePayload)
+          .eq('id', targetId)
+          .select(
+            'id, nombre, categoria, tipo, coleccion, material, descripcion, imagen_url, disponible, is_custom, orden, created_at'
+          )
+          .single();
 
-      if (insertError) throw insertError;
+        if (updateError) throw updateError;
 
-      state.products.unshift(normalizeProductRow(insertedRow));
-      state.catalogSource = 'supabase';
-      activateCategoryFilter('Todos', false);
+        // Si se reemplazó una imagen guardada en Storage, limpiar la anterior
+        if (editingOriginalImageUrl && editingOriginalImageUrl !== finalImageUrl) {
+          const oldStoragePath = extractStoragePathFromUrl(editingOriginalImageUrl);
+          if (oldStoragePath) {
+            await supabaseClient.storage
+              .from(CONFIG.SUPABASE_BUCKET)
+              .remove([oldStoragePath])
+              .catch(() => {});
+          }
+        }
 
-      uploadForm.reset();
-      if (inlineNewCatBox) inlineNewCatBox.hidden = true;
-      clearPendingImage();
-      setUploadPreview('');
-      renderCategoryManagerList();
-      closeUploadModal();
-      showToast(`${nombre} publicado`, 'Ya está visible para todos en el catálogo.', false);
+        const normalized = normalizeProductRow(updatedRow);
+        state.products = state.products.map((p) => (p.id === targetId ? normalized : p));
+        if (state.bag.some((item) => item.id === targetId)) {
+          state.bag = state.bag.map((item) =>
+            item.id === targetId
+              ? {
+                  ...item,
+                  nombre: normalized.nombre,
+                  categoria: normalized.categoria,
+                  imagen_url: normalized.imagen_url,
+                }
+              : item
+          );
+          saveBagToStorage();
+          updateBagUI(false);
+        }
+        renderCatalog();
+        renderCategoryManagerList();
+        uploadForm.reset();
+        if (inlineNewCatBox) inlineNewCatBox.hidden = true;
+        closeUploadModal();
+        showToast(`${nombre} actualizado`, 'Los cambios ya están publicados en vivo.', false);
+      } else {
+        const rowToInsert = {
+          id: targetId,
+          nombre,
+          categoria,
+          tipo,
+          coleccion: categoria,
+          material,
+          descripcion,
+          imagen_url: finalImageUrl,
+          disponible,
+          is_custom: true,
+          orden: 0,
+        };
+
+        const { data: insertedRow, error: insertError } = await supabaseClient
+          .from('productos')
+          .insert(rowToInsert)
+          .select(
+            'id, nombre, categoria, tipo, coleccion, material, descripcion, imagen_url, disponible, is_custom, orden, created_at'
+          )
+          .single();
+
+        if (insertError) throw insertError;
+
+        state.products.unshift(normalizeProductRow(insertedRow));
+        state.catalogSource = 'supabase';
+        activateCategoryFilter('Todos', false);
+
+        uploadForm.reset();
+        if (inlineNewCatBox) inlineNewCatBox.hidden = true;
+        renderCategoryManagerList();
+        closeUploadModal();
+        showToast(`${nombre} publicado`, 'Ya está visible para todos en el catálogo.', false);
+      }
     } catch (err) {
-      console.error('Error publicando pieza:', err);
+      console.error('Error guardando pieza:', err);
       if (uploadedStoragePath) {
         await supabaseClient.storage
           .from(CONFIG.SUPABASE_BUCKET)
           .remove([uploadedStoragePath])
           .catch(() => {});
       }
-      showToast('No se pudo publicar', err?.message || 'Verifica tu conexión e intenta de nuevo.', false);
+      showToast('No se pudo guardar', err?.message || 'Verifica tu conexión e intenta de nuevo.', false);
     } finally {
       if (uploadSubmitBtn) uploadSubmitBtn.disabled = false;
-      if (uploadSubmitSpan) uploadSubmitSpan.textContent = 'Publicar en el catálogo';
+      if (uploadSubmitSpan) {
+        uploadSubmitSpan.textContent = editingProductId ? 'Guardar cambios' : 'Publicar en el catálogo';
+      }
     }
   });
 
@@ -2138,6 +2607,18 @@ document.addEventListener('DOMContentLoaded', () => {
   document.getElementById('closeModalBtn').addEventListener('click', closeProductModal);
   document.getElementById('productModal').addEventListener('click', (e) => {
     if (e.target.id === 'productModal') closeProductModal();
+  });
+
+  document.getElementById('modalEditProductBtn')?.addEventListener('click', () => {
+    if (state.selectedProduct) {
+      openEditProductModal(state.selectedProduct.id);
+    }
+  });
+
+  document.getElementById('modalDeleteProductBtn')?.addEventListener('click', async (e) => {
+    if (state.selectedProduct) {
+      await deleteProductById(state.selectedProduct.id, e.currentTarget);
+    }
   });
 
   document.getElementById('modalAddBagBtn').addEventListener('click', () => {
