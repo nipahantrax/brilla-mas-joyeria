@@ -5,7 +5,9 @@ Catálogo editorial interactivo para **Brilla Más Joyería** (anillos de promes
 ## Características
 
 - **Diseño editorial luminoso** (marfil, champagne y dorado cálido) con lookbook interactivo y optimización móvil.
-- **Sin precios públicos:** todas las piezas se consultan con detalle, ocasión de tarjeta y enlace directo a WhatsApp.
+- **Sin precios públicos:** todas las piezas se consultan con detalle, ocasión de tarjeta y enlace directo a WhatsApp (`+591 639 65648`).
+- **Categorías completas y creables desde Admin:** incluye colecciones reales + categorías de joyería (Anillos de Promoción, Matrimonio & Compromiso, Parejas & Aniversario, Graduación, Collares, Dijes, Pulseras, Aretes, Tobilleras, Conjuntos, Bolivianita, Caballeros, Infantil y Religiosos), más creador dinámico de nuevas categorías desde el panel de administración.
+- **Taller, joyería a medida y arreglos (`#taller`):** formulario interactivo para solicitar piezas a medida, reparaciones, ajuste de tallas, grabados y restauración directo por WhatsApp.
 - **Catálogo en vivo con Supabase:** lee desde `public.productos` (con piezas personalizadas primero y `BM-01`–`BM-17` después) y mantiene `FALLBACK_PRODUCTS` como respaldo local si falla la red.
 - **Panel Admin real:** autenticación mediante **Supabase Auth** (`signInWithPassword`, `getSession`, `onAuthStateChange`) restringida al correo administrador configurado en RLS (`public.is_brilla_admin()`), con botón para mostrar/ocultar contraseña.
 - **Subida y borrado de fotos:** comprime imágenes en cliente (WebP/JPEG, máx. 1080 px / 5 MB), las sube al bucket público `catalogo-joyas` y elimina tanto el registro como el archivo en Storage al borrar una pieza personalizada.

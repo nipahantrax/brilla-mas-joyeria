@@ -9,6 +9,7 @@
 const CONFIG = {
   // Número oficial de WhatsApp en Bolivia (sin '+' ni espacios)
   WHATSAPP_NUMBER: '59163965648',
+  WHATSAPP_DISPLAY: '+591 639 65648',
 
   // Proyecto Supabase (llave pública Publishable protegida por RLS + Auth)
   SUPABASE_URL: 'https://osqqmmscrvphfxmlahas.supabase.co',
@@ -235,15 +236,58 @@ const FALLBACK_PRODUCTS = [
 ];
 
 /* ============================================================================
-   3. ESTADO Y ALMACENAMIENTO PERSISTENTE (Bolsa local · Catálogo en Supabase)
+   3. CATEGORÍAS, ESTADO Y ALMACENAMIENTO PERSISTENTE
    ============================================================================ */
 const STORAGE_KEYS = {
   BAG: 'sagrado_inquiry_bag',
+  CUSTOM_CATEGORIES: 'brillamas_custom_categories',
 };
+
+// Taxonomía completa de joyería fina para Brilla Más
+const DEFAULT_CATEGORIES = [
+  { value: 'Promesa & Solitarios', label: 'Promesa & Solitarios', featured: true },
+  { value: 'Corazón', label: 'Corte Corazón', featured: true },
+  { value: 'Gema de Color', label: 'Gemas de Color', featured: true },
+  { value: 'Clásicos & Cristal', label: 'Clásicos & Cristal', featured: true },
+  { value: 'Anillos de Promoción', label: 'Anillos de Promoción', featured: true },
+  { value: 'Matrimonio & Compromiso', label: 'Matrimonio & Compromiso', featured: true },
+  { value: 'Parejas & Aniversario', label: 'Parejas & Aniversario', featured: false },
+  { value: 'Graduación & Logros', label: 'Graduación & Logros', featured: false },
+  { value: 'Collares & Cadenas', label: 'Collares & Cadenas', featured: true },
+  { value: 'Dijes & Colgantes', label: 'Dijes & Colgantes', featured: false },
+  { value: 'Pulseras & Esclavas', label: 'Pulseras & Esclavas', featured: true },
+  { value: 'Aretes & Argollas', label: 'Aretes & Argollas', featured: false },
+  { value: 'Tobilleras', label: 'Tobilleras', featured: false },
+  { value: 'Conjuntos & Sets', label: 'Conjuntos & Sets', featured: false },
+  { value: 'Bolivianita & Autor', label: 'Bolivianita & Autor', featured: false },
+  { value: 'Caballeros', label: 'Caballeros', featured: false },
+  { value: 'Infantil & Bautizo', label: 'Infantil & Bautizo', featured: false },
+  { value: 'Religiosos & Amuletos', label: 'Religiosos & Amuletos', featured: false },
+];
+
+function loadCustomCategories() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.CUSTOM_CATEGORIES);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((c) => typeof c === 'string' && c.trim()) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomCategories(list) {
+  try {
+    localStorage.setItem(STORAGE_KEYS.CUSTOM_CATEGORIES, JSON.stringify(list));
+  } catch {
+    // Ignorar si almacenamiento está restringido
+  }
+}
 
 const state = {
   isAdmin: false,
   products: [...FALLBACK_PRODUCTS],
+  customCategories: loadCustomCategories(),
+  showAllCategories: false,
   catalogSource: 'fallback',
   activeCategory: 'Todos',
   searchQuery: '',
@@ -252,6 +296,73 @@ const state = {
   heroIndex: 0,
   testimonialIndex: 0,
 };
+
+function getAllCategories() {
+  const seen = new Map();
+  const addEntry = (value, label, source) => {
+    const cleanVal = String(value || '').trim();
+    if (!cleanVal) return;
+    const key = cleanVal.toLowerCase();
+    if (!seen.has(key)) {
+      const def = DEFAULT_CATEGORIES.find((d) => d.value.toLowerCase() === key);
+      seen.set(key, {
+        value: cleanVal,
+        label: label || def?.label || cleanVal,
+        featured: Boolean(def?.featured),
+        source: def ? 'default' : source,
+      });
+    }
+  };
+
+  DEFAULT_CATEGORIES.forEach((c) => addEntry(c.value, c.label, 'default'));
+  // Descubre automáticamente cualquier categoría guardada en Supabase (public.productos)
+  state.products.forEach((p) => {
+    addEntry(p.categoria, null, 'product');
+  });
+  state.customCategories.forEach((name) => addEntry(name, name, 'custom'));
+
+  return Array.from(seen.values());
+}
+
+function countProductsInCategory(catValue) {
+  const target = catValue.toLowerCase();
+  return state.products.filter((p) => {
+    const cat = (p.categoria || '').toLowerCase();
+    const tipo = (p.tipo || '').toLowerCase();
+    const col = (p.coleccion || '').toLowerCase();
+    return cat === target || tipo === target || col === target || col.includes(target);
+  }).length;
+}
+
+function addNewCategory(rawName) {
+  const clean = String(rawName || '').trim().replace(/\s+/g, ' ');
+  if (!clean) return { ok: false, message: 'Escribe un nombre válido.' };
+  if (clean.length < 2) return { ok: false, message: 'Usa al menos 2 letras.' };
+  const all = getAllCategories();
+  const existing = all.find((c) => c.value.toLowerCase() === clean.toLowerCase());
+  if (existing) {
+    return { ok: true, existed: true, value: existing.value };
+  }
+  state.customCategories.push(clean);
+  saveCustomCategories(state.customCategories);
+  renderFilterPills();
+  renderUploadCategoryOptions(clean);
+  renderCategoryManagerList();
+  return { ok: true, existed: false, value: clean };
+}
+
+function removeCustomCategory(catValue) {
+  const target = catValue.toLowerCase();
+  state.customCategories = state.customCategories.filter((c) => c.toLowerCase() !== target);
+  saveCustomCategories(state.customCategories);
+  if (state.activeCategory.toLowerCase() === target) {
+    state.activeCategory = 'Todos';
+  }
+  renderFilterPills();
+  renderUploadCategoryOptions();
+  renderCategoryManagerList();
+  renderCatalog();
+}
 
 function isAuthorizedAdmin(session) {
   const email = session?.user?.email?.trim().toLowerCase() || '';
@@ -377,14 +488,97 @@ async function initSupabaseAuth() {
    ============================================================================ */
 function updateAdminUI() {
   const uploadBtn = document.getElementById('openUploadModalBtn');
+  const categoryBtn = document.getElementById('openCategoryModalBtn');
   const logoutBtn = document.getElementById('adminLogoutBtn');
   const loginTrigger = document.getElementById('openAdminLoginBtn');
   if (uploadBtn) uploadBtn.hidden = !state.isAdmin;
+  if (categoryBtn) categoryBtn.hidden = !state.isAdmin;
   if (logoutBtn) logoutBtn.hidden = !state.isAdmin;
   if (loginTrigger) {
     loginTrigger.textContent = state.isAdmin ? 'Admin activo (subir piezas)' : 'Acceso Admin';
   }
+  renderUploadCategoryOptions();
+  renderCategoryManagerList();
   renderCatalog();
+}
+
+function renderFilterPills() {
+  const container = document.getElementById('filterPills');
+  if (!container) return;
+
+  const allCats = getAllCategories();
+  const activeKey = state.activeCategory.toLowerCase();
+
+  const enriched = allCats.map((c) => ({
+    ...c,
+    count: countProductsInCategory(c.value),
+  }));
+
+  const compactList = enriched.filter(
+    (c) => c.count > 0 || c.featured || c.value.toLowerCase() === activeKey || c.source === 'custom'
+  );
+  const hasHidden = enriched.length > compactList.length;
+  const visibleCats = state.showAllCategories ? enriched : compactList;
+
+  const pillsHtml = [
+    `<button type="button" class="filter-pill ${activeKey === 'todos' ? 'is-active' : ''}" data-category="Todos">Todas <span class="filter-pill-count">(${state.products.length})</span></button>`,
+    ...visibleCats.map((c) => {
+      const isActive = c.value.toLowerCase() === activeKey;
+      const emptyClass = c.count === 0 ? 'filter-pill--empty' : '';
+      const countHtml = c.count > 0 ? `<span class="filter-pill-count">(${c.count})</span>` : '';
+      return `<button type="button" class="filter-pill ${isActive ? 'is-active' : ''} ${emptyClass}" data-category="${escapeHtml(c.value)}">${escapeHtml(c.label)}${countHtml}</button>`;
+    }),
+  ];
+
+  if (hasHidden) {
+    pillsHtml.push(
+      `<button type="button" class="filter-pill filter-pill--more" id="toggleAllCategoriesBtn" aria-expanded="${state.showAllCategories}">${
+        state.showAllCategories
+          ? 'Ver menos'
+          : `+ Ver todas (${enriched.length})`
+      }</button>`
+    );
+  }
+
+  container.innerHTML = pillsHtml.join('');
+}
+
+function renderUploadCategoryOptions(selectedValue) {
+  const select = document.getElementById('uploadCategory');
+  if (!select) return;
+  const current = selectedValue || select.value || 'Promesa & Solitarios';
+  const allCats = getAllCategories();
+  select.innerHTML = allCats
+    .map(
+      (c) =>
+        `<option value="${escapeHtml(c.value)}">${escapeHtml(c.label)}${c.source === 'custom' ? ' (nueva)' : ''}</option>`
+    )
+    .join('');
+  if (allCats.some((c) => c.value === current)) {
+    select.value = current;
+  }
+}
+
+function renderCategoryManagerList() {
+  const container = document.getElementById('categoryManagerList');
+  if (!container) return;
+  const allCats = getAllCategories();
+  container.innerHTML = allCats
+    .map((c) => {
+      const count = countProductsInCategory(c.value);
+      const canRemove = c.source === 'custom' && count === 0;
+      return `
+        <span class="category-chip ${c.source === 'custom' ? 'category-chip--custom' : ''}">
+          <span>${escapeHtml(c.label)}${count > 0 ? ` (${count})` : ''}</span>
+          ${
+            canRemove
+              ? `<button type="button" class="category-chip-remove" data-remove-category="${escapeHtml(c.value)}" aria-label="Quitar ${escapeHtml(c.label)}" title="Quitar categoría">&times;</button>`
+              : ''
+          }
+        </span>
+      `;
+    })
+    .join('');
 }
 
 function getFilteredProducts() {
@@ -414,10 +608,7 @@ function getFilteredProducts() {
 }
 
 function updateCatalogCounts() {
-  const allPill = document.querySelector('.filter-pill[data-category="Todos"]');
-  if (allPill) {
-    allPill.textContent = `Todas (${state.products.length})`;
-  }
+  renderFilterPills();
   const metricNum = document.querySelector('.sc-metric-num');
   if (metricNum) {
     metricNum.textContent = String(state.products.length);
@@ -432,6 +623,31 @@ function renderCatalog() {
 
   if (items.length === 0) {
     grid.innerHTML = '';
+    const emptyTitle = document.getElementById('catalogEmptyTitle');
+    const emptySub = document.getElementById('catalogEmptySub');
+    const emptyWaBtn = document.getElementById('emptyCategoryWaBtn');
+    const activeLabel = state.activeCategory === 'Todos' ? '' : state.activeCategory;
+    const query = state.searchQuery.trim();
+
+    if (emptyTitle) {
+      emptyTitle.textContent = query
+        ? `No encontramos resultados para "${query}"`
+        : activeLabel
+          ? `Próximamente más piezas en "${activeLabel}"`
+          : 'Aún no hay piezas disponibles';
+    }
+    if (emptySub) {
+      emptySub.textContent = activeLabel
+        ? `Aún no publicamos fotos en "${activeLabel}", pero podemos enviarte opciones por WhatsApp o crear tu pieza a medida.`
+        : 'Prueba otra categoría o escríbenos por WhatsApp para asesorarte con diseños y pedidos a medida.';
+    }
+    if (emptyWaBtn) {
+      const msg = activeLabel
+        ? `Hola Brilla Más ✨, me interesa consultar disponibilidad o encargar una pieza de la categoría "${activeLabel}".`
+        : `Hola Brilla Más ✨, estoy buscando una joya${query ? ` ("${query}")` : ''}. ¿Qué opciones tienen disponibles?`;
+      emptyWaBtn.href = buildWhatsAppUrl(msg);
+    }
+
     emptyMsg.hidden = false;
     return;
   }
@@ -1035,9 +1251,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // Filtros y tarjetas de acceso rápido por ocasión
   function activateCategoryFilter(catName, scrollToCatalog = false) {
     state.activeCategory = catName;
-    document.querySelectorAll('.filter-pill').forEach((p) => {
-      p.classList.toggle('is-active', p.dataset.category === catName);
-    });
+    if (catName !== 'Todos') {
+      const match = getAllCategories().find((c) => c.value.toLowerCase() === catName.toLowerCase());
+      if (match && !match.featured && countProductsInCategory(match.value) === 0) {
+        state.showAllCategories = true;
+      }
+    }
     renderCatalog();
     if (scrollToCatalog) {
       document.getElementById('catalogo')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1045,9 +1264,20 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   document.getElementById('filterPills').addEventListener('click', (e) => {
+    const moreBtn = e.target.closest('#toggleAllCategoriesBtn');
+    if (moreBtn) {
+      state.showAllCategories = !state.showAllCategories;
+      renderFilterPills();
+      return;
+    }
     const btn = e.target.closest('.filter-pill');
-    if (!btn) return;
+    if (!btn || !btn.dataset.category) return;
     activateCategoryFilter(btn.dataset.category, false);
+  });
+
+  document.getElementById('emptyResetFilterBtn')?.addEventListener('click', () => {
+    syncSearch('');
+    activateCategoryFilter('Todos', false);
   });
 
   document.querySelectorAll('[data-jump-category]').forEach((el) => {
@@ -1055,6 +1285,157 @@ document.addEventListener('DOMContentLoaded', () => {
       e.preventDefault();
       activateCategoryFilter(el.dataset.jumpCategory, true);
     });
+  });
+
+  // Taller & Joyería a Medida / Arreglos / Mejoras
+  const bespokeServiceCards = document.querySelectorAll('.bespoke-service-card');
+  const bespokeServiceSelect = document.getElementById('bespokeServiceSelect');
+  const customOrderForm = document.getElementById('customOrderForm');
+
+  function syncBespokeCards(serviceVal) {
+    bespokeServiceCards.forEach((card) => {
+      const isMatch = card.dataset.service === serviceVal;
+      card.classList.toggle('is-active', isMatch);
+      card.setAttribute('aria-selected', String(isMatch));
+    });
+  }
+
+  bespokeServiceCards.forEach((card) => {
+    card.addEventListener('click', () => {
+      const svc = card.dataset.service;
+      if (bespokeServiceSelect && svc) {
+        bespokeServiceSelect.value = svc;
+      }
+      syncBespokeCards(svc);
+    });
+  });
+
+  if (bespokeServiceSelect) {
+    bespokeServiceSelect.addEventListener('change', (e) => {
+      syncBespokeCards(e.target.value);
+    });
+  }
+
+  if (customOrderForm) {
+    customOrderForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const service = document.getElementById('bespokeServiceSelect')?.value || 'Joya a medida';
+      const piece = document.getElementById('bespokePieceSelect')?.value || 'Joya';
+      const material = document.getElementById('bespokeMaterialSelect')?.value || 'Por asesorar';
+      const sizeOrDate = document.getElementById('bespokeSizeInput')?.value.trim();
+      const desc = document.getElementById('bespokeDescInput')?.value.trim();
+      if (!desc) return;
+
+      const lines = [
+        'Hola Brilla Más ✨, quiero enviar una solicitud para el taller:',
+        `• Servicio: ${service}`,
+        `• Tipo de pieza: ${piece}`,
+        `• Material / acabado: ${material}`,
+      ];
+      if (sizeOrDate) lines.push(`• Talla / medida / fecha: ${sizeOrDate}`);
+      lines.push(`• Detalle: ${desc}`);
+      lines.push('(Adjuntaré foto de referencia aquí si es necesario)');
+
+      window.open(buildWhatsAppUrl(lines.join('\n')), '_blank', 'noopener');
+      showToast('Abriendo WhatsApp', 'Puedes adjuntar una foto de referencia en el chat.', false);
+    });
+  }
+
+  // Gestión de categorías (modal Admin + creador inline dentro de Subir Joya)
+  const categoryModal = document.getElementById('categoryModal');
+  const openCategoryModalBtn = document.getElementById('openCategoryModalBtn');
+  const closeCategoryModalBtn = document.getElementById('closeCategoryModalBtn');
+  const addCategoryForm = document.getElementById('addCategoryForm');
+  const newCategoryModalInput = document.getElementById('newCategoryModalInput');
+  const categoryManagerList = document.getElementById('categoryManagerList');
+
+  function openCategoryModal() {
+    if (!state.isAdmin) {
+      openAdminLoginModal();
+      return;
+    }
+    renderCategoryManagerList();
+    categoryModal.hidden = false;
+    categoryModal.setAttribute('aria-hidden', 'false');
+    requestAnimationFrame(() => categoryModal.classList.add('is-open'));
+    document.body.style.overflow = 'hidden';
+    newCategoryModalInput?.focus();
+  }
+
+  function closeCategoryModal() {
+    if (!categoryModal || categoryModal.hidden) return;
+    categoryModal.classList.remove('is-open');
+    categoryModal.setAttribute('aria-hidden', 'true');
+    setTimeout(() => {
+      categoryModal.hidden = true;
+      document.body.style.overflow = '';
+    }, 240);
+  }
+
+  openCategoryModalBtn?.addEventListener('click', openCategoryModal);
+  closeCategoryModalBtn?.addEventListener('click', closeCategoryModal);
+  categoryModal?.addEventListener('click', (e) => {
+    if (e.target.id === 'categoryModal') closeCategoryModal();
+  });
+
+  addCategoryForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const res = addNewCategory(newCategoryModalInput?.value);
+    if (!res.ok) {
+      showToast('Categoría inválida', res.message, false);
+      return;
+    }
+    if (newCategoryModalInput) newCategoryModalInput.value = '';
+    showToast(
+      res.existed ? 'Ya existía' : `Categoría "${res.value}" añadida`,
+      res.existed
+        ? 'La categoría ya estaba lista para usar.'
+        : 'Ya puedes seleccionarla al subir una joya.',
+      false
+    );
+  });
+
+  categoryManagerList?.addEventListener('click', (e) => {
+    const removeBtn = e.target.closest('[data-remove-category]');
+    if (!removeBtn) return;
+    const cat = removeBtn.dataset.removeCategory;
+    removeCustomCategory(cat);
+    showToast('Categoría quitada', `"${cat}" fue eliminada de tu lista local.`, false);
+  });
+
+  const toggleInlineNewCatBtn = document.getElementById('toggleInlineNewCatBtn');
+  const inlineNewCatBox = document.getElementById('inlineNewCatBox');
+  const inlineNewCatInput = document.getElementById('inlineNewCatInput');
+  const inlineNewCatConfirmBtn = document.getElementById('inlineNewCatConfirmBtn');
+
+  toggleInlineNewCatBtn?.addEventListener('click', () => {
+    if (!inlineNewCatBox) return;
+    const show = inlineNewCatBox.hidden;
+    inlineNewCatBox.hidden = !show;
+    if (show) inlineNewCatInput?.focus();
+  });
+
+  function commitInlineCategory() {
+    const res = addNewCategory(inlineNewCatInput?.value);
+    if (!res.ok) {
+      showToast('Categoría inválida', res.message, false);
+      return;
+    }
+    if (inlineNewCatInput) inlineNewCatInput.value = '';
+    if (inlineNewCatBox) inlineNewCatBox.hidden = true;
+    showToast(
+      res.existed ? 'Categoría seleccionada' : `Categoría "${res.value}" creada`,
+      'Al publicar la joya quedará visible para todos.',
+      false
+    );
+  }
+
+  inlineNewCatConfirmBtn?.addEventListener('click', commitInlineCategory);
+  inlineNewCatInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitInlineCategory();
+    }
   });
 
   // Desplazamiento suave en anclas internas
@@ -1179,6 +1560,7 @@ document.addEventListener('DOMContentLoaded', () => {
       closeBagDrawer();
       closeUploadModal();
       closeAdminLoginModal();
+      closeCategoryModal();
     }
   });
 
@@ -1351,6 +1733,8 @@ document.addEventListener('DOMContentLoaded', () => {
       openAdminLoginModal();
       return;
     }
+    renderUploadCategoryOptions();
+    if (inlineNewCatBox) inlineNewCatBox.hidden = true;
     uploadModal.hidden = false;
     uploadModal.setAttribute('aria-hidden', 'false');
     requestAnimationFrame(() => uploadModal.classList.add('is-open'));
@@ -1493,6 +1877,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const nombre = document.getElementById('uploadName').value.trim();
+    const tipo = document.getElementById('uploadTipo')?.value || 'Anillos';
     const categoria = document.getElementById('uploadCategory').value;
     const material = document.getElementById('uploadMaterial').value.trim() || 'Plata Ley 925';
     const descripcion =
@@ -1543,7 +1928,7 @@ document.addEventListener('DOMContentLoaded', () => {
         id: newId,
         nombre,
         categoria,
-        tipo: 'Anillos',
+        tipo,
         coleccion: categoria,
         material,
         descripcion,
@@ -1568,8 +1953,10 @@ document.addEventListener('DOMContentLoaded', () => {
       activateCategoryFilter('Todos', false);
 
       uploadForm.reset();
+      if (inlineNewCatBox) inlineNewCatBox.hidden = true;
       clearPendingImage();
       setUploadPreview('');
+      renderCategoryManagerList();
       closeUploadModal();
       showToast(`${nombre} publicado`, 'Ya está visible para todos en el catálogo.', false);
     } catch (err) {
