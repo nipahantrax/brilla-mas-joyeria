@@ -8,7 +8,7 @@
    ============================================================================ */
 const CONFIG = {
   // Número oficial de WhatsApp en Bolivia (sin '+' ni espacios)
-  WHATSAPP_NUMBER: '59165752825',
+  WHATSAPP_NUMBER: '59163965648',
 
   // Proyecto Supabase (llave pública Publishable protegida por RLS + Auth)
   SUPABASE_URL: 'https://osqqmmscrvphfxmlahas.supabase.co',
