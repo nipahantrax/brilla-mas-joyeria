@@ -243,6 +243,7 @@ const STORAGE_KEYS = {
   CUSTOM_CATEGORIES: 'brillamas_custom_categories',
   HIDDEN_CATEGORIES: 'brillamas_hidden_categories',
   RENAMED_CATEGORIES: 'brillamas_renamed_categories',
+  REMEMBERED_ADMIN_EMAIL: 'brillamas_admin_email',
 };
 
 // Taxonomía completa de joyería fina para Brilla Más (incluye las 4 colecciones base + catálogo comercial completo)
@@ -2044,8 +2045,39 @@ document.addEventListener('DOMContentLoaded', () => {
   const adminLoginModal = document.getElementById('adminLoginModal');
   const adminLoginForm = document.getElementById('adminLoginForm');
   const adminLoginError = document.getElementById('adminLoginError');
+  const adminEmailInput = document.getElementById('adminEmailInput');
   const adminPassInput = document.getElementById('adminPassInput');
+  const rememberAdminCheck = document.getElementById('rememberAdminCheck');
   const toggleAdminPassBtn = document.getElementById('toggleAdminPassBtn');
+
+  function loadRememberedAdminEmail() {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.REMEMBERED_ADMIN_EMAIL) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function saveRememberedAdminEmail(email) {
+    try {
+      if (email) {
+        localStorage.setItem(STORAGE_KEYS.REMEMBERED_ADMIN_EMAIL, email);
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.REMEMBERED_ADMIN_EMAIL);
+      }
+    } catch {
+      // Ignorar si el almacenamiento está restringido
+    }
+  }
+
+  function applyRememberedAdminEmail() {
+    const saved = loadRememberedAdminEmail();
+    if (adminEmailInput && saved && !adminEmailInput.value) {
+      adminEmailInput.value = saved;
+    }
+  }
+
+  applyRememberedAdminEmail();
 
   function setPasswordVisibility(isVisible) {
     if (!adminPassInput || !toggleAdminPassBtn) return;
@@ -2075,6 +2107,7 @@ document.addEventListener('DOMContentLoaded', () => {
       openUploadModal();
       return;
     }
+    applyRememberedAdminEmail();
     setPasswordVisibility(false);
     adminLoginError.hidden = true;
     adminLoginModal.hidden = false;
@@ -2111,8 +2144,9 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const email = document.getElementById('adminEmailInput').value.trim().toLowerCase();
-    const password = document.getElementById('adminPassInput').value;
+    const email = (adminEmailInput?.value || '').trim().toLowerCase();
+    const password = adminPassInput?.value || '';
+    const shouldRemember = Boolean(rememberAdminCheck?.checked);
 
     adminLoginError.hidden = true;
     if (adminLoginSubmitBtn) adminLoginSubmitBtn.disabled = true;
@@ -2129,14 +2163,32 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
 
+      if (shouldRemember) {
+        saveRememberedAdminEmail(email);
+        // Solicita al gestor nativo del navegador guardar usuario y contraseña de forma segura
+        if (typeof window.PasswordCredential === 'function' && navigator.credentials?.store) {
+          try {
+            const cred = new window.PasswordCredential({
+              id: email,
+              password,
+              name: 'Admin Brilla Más Joyería',
+            });
+            navigator.credentials.store(cred).catch(() => {});
+          } catch {
+            // Ignorar en navegadores sin soporte PasswordCredential
+          }
+        }
+      } else {
+        saveRememberedAdminEmail('');
+      }
+
       state.isAdmin = true;
       updateAdminUI();
-      adminLoginForm.reset();
       setPasswordVisibility(false);
       adminLoginError.hidden = true;
       closeAdminLoginModal();
       document.getElementById('catalogo').scrollIntoView({ behavior: 'smooth', block: 'start' });
-      showToast('Sesión iniciada', 'Ya puedes subir y gestionar piezas del catálogo.', false);
+      showToast('Sesión iniciada', 'Tu usuario y sesión quedaron listos para administrar el catálogo.', false);
     } catch (err) {
       const rawMsg = String(err?.message || '').toLowerCase();
       if (rawMsg.includes('invalid login credentials') || rawMsg.includes('invalid')) {
@@ -2179,12 +2231,77 @@ document.addEventListener('DOMContentLoaded', () => {
   const uploadDropzone = document.getElementById('uploadDropzone');
   const uploadSubmitBtn = document.getElementById('uploadSubmitBtn');
   const uploadSubmitSpan = uploadSubmitBtn?.querySelector('span');
+  const uploadMaterialSelect = document.getElementById('uploadMaterialSelect');
+  const uploadMaterialDetailInput = document.getElementById('uploadMaterial');
+  const materialQuickChips = document.getElementById('materialQuickChips');
   let pendingImageBlob = null;
   let pendingImageContentType = '';
   let pendingImageExt = '';
   let pendingPreviewObjectUrl = '';
   let editingProductId = null;
   let editingOriginalImageUrl = '';
+
+  const MATERIAL_PRESET_PREFIXES = [
+    'Plata 950 · Baño de Oro',
+    'Plata Ley 925 · Baño de Oro',
+    'Plata 950',
+    'Plata Ley 925',
+    'Oro Blanco 18K',
+    'Oro Rosado 18K',
+    'Oro 18K',
+    'Oro 14K',
+    'Acero Quirúrgico',
+  ];
+
+  function syncMaterialQuickChips() {
+    if (!materialQuickChips || !uploadMaterialSelect) return;
+    const current = uploadMaterialSelect.value;
+    materialQuickChips.querySelectorAll('[data-material-preset]').forEach((btn) => {
+      btn.classList.toggle('is-active', btn.dataset.materialPreset === current);
+    });
+  }
+
+  function applyMaterialToForm(fullMaterial) {
+    if (!uploadMaterialSelect || !uploadMaterialDetailInput) return;
+    const raw = String(fullMaterial || '').trim();
+    if (!raw) {
+      uploadMaterialSelect.value = 'Plata 950';
+      uploadMaterialDetailInput.value = '';
+      syncMaterialQuickChips();
+      return;
+    }
+    const matchedPrefix = MATERIAL_PRESET_PREFIXES.find(
+      (prefix) => raw.toLowerCase() === prefix.toLowerCase() || raw.toLowerCase().startsWith(`${prefix.toLowerCase()} ·`)
+    );
+    if (matchedPrefix) {
+      uploadMaterialSelect.value = matchedPrefix;
+      const rest = raw.slice(matchedPrefix.length).replace(/^\s*·\s*/, '').trim();
+      uploadMaterialDetailInput.value = rest;
+    } else {
+      uploadMaterialSelect.value = 'Otro';
+      uploadMaterialDetailInput.value = raw;
+    }
+    syncMaterialQuickChips();
+  }
+
+  function buildMaterialString() {
+    const base = uploadMaterialSelect?.value || 'Plata 950';
+    const detail = (uploadMaterialDetailInput?.value || '').trim();
+    if (base === 'Otro') {
+      return detail || 'Plata 950';
+    }
+    if (!detail) return base;
+    if (detail.toLowerCase().startsWith(base.toLowerCase())) return detail;
+    return `${base} · ${detail}`;
+  }
+
+  uploadMaterialSelect?.addEventListener('change', syncMaterialQuickChips);
+  materialQuickChips?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-material-preset]');
+    if (!chip || !uploadMaterialSelect) return;
+    uploadMaterialSelect.value = chip.dataset.materialPreset;
+    syncMaterialQuickChips();
+  });
 
   function clearPendingImage() {
     if (pendingPreviewObjectUrl) {
@@ -2223,6 +2340,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (uploadSubmitSpan) uploadSubmitSpan.textContent = 'Publicar en el catálogo';
     const dispInput = document.getElementById('uploadDisponible');
     if (dispInput) dispInput.value = 'Disponible · Estuche champagne + tarjeta dedicada';
+    applyMaterialToForm('Plata 950');
     renderUploadCategoryOptions();
     if (inlineNewCatBox) inlineNewCatBox.hidden = true;
     uploadModal.hidden = false;
@@ -2275,7 +2393,7 @@ document.addEventListener('DOMContentLoaded', () => {
       catSelect.value = product.categoria;
     }
 
-    document.getElementById('uploadMaterial').value = product.material || '';
+    applyMaterialToForm(product.material || '');
     const dispInput = document.getElementById('uploadDisponible');
     if (dispInput) dispInput.value = product.disponible || '';
     document.getElementById('uploadDesc').value = product.descripcion || '';
@@ -2439,7 +2557,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const nombre = document.getElementById('uploadName').value.trim();
     const tipo = document.getElementById('uploadTipo')?.value || 'Anillos';
     const categoria = document.getElementById('uploadCategory').value;
-    const material = document.getElementById('uploadMaterial').value.trim() || 'Plata Ley 925';
+    const material = buildMaterialString();
     const disponible =
       document.getElementById('uploadDisponible')?.value.trim() ||
       'Disponible · Estuche champagne + tarjeta dedicada';

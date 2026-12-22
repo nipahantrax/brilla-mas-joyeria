@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Plus+Jakarta+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="styles.css?v=20261219e" />
+  <link rel="stylesheet" href="styles.css?v=20261222" />
 </head>
 <body>
   <!-- =====================================================================
@@ -940,9 +940,35 @@
           <button type="button" class="btn-inline-confirm" id="inlineNewCatConfirmBtn">Crear</button>
         </div>
 
-        <div class="form-field">
-          <label for="uploadMaterial">Material / Acabado</label>
-          <input type="text" id="uploadMaterial" placeholder="Ej. Oro 18K · Circón Suizo" />
+        <div class="form-row-2">
+          <div class="form-field">
+            <label for="uploadMaterialSelect">Material *</label>
+            <select id="uploadMaterialSelect" required>
+              <option value="Plata 950">Plata 950</option>
+              <option value="Oro 18K">Oro 18K</option>
+              <option value="Plata Ley 925">Plata Ley 925</option>
+              <option value="Oro 14K">Oro 14K</option>
+              <option value="Oro Blanco 18K">Oro Blanco 18K</option>
+              <option value="Oro Rosado 18K">Oro Rosado 18K</option>
+              <option value="Plata 950 · Baño de Oro">Plata 950 · Baño de Oro</option>
+              <option value="Plata Ley 925 · Baño de Oro">Plata Ley 925 · Baño de Oro</option>
+              <option value="Acero Quirúrgico">Acero Quirúrgico</option>
+              <option value="Otro">Otro material</option>
+            </select>
+          </div>
+
+          <div class="form-field">
+            <label for="uploadMaterial">Gema / Acabado (opcional)</label>
+            <input type="text" id="uploadMaterial" placeholder="Ej. Bolivianita, Rubí, Circón suizo..." />
+          </div>
+        </div>
+
+        <div class="material-quick-chips" id="materialQuickChips" role="group" aria-label="Selección rápida de material">
+          <span class="quick-chips-label">Rápido:</span>
+          <button type="button" class="material-chip is-active" data-material-preset="Plata 950">Plata 950</button>
+          <button type="button" class="material-chip" data-material-preset="Oro 18K">Oro 18K</button>
+          <button type="button" class="material-chip" data-material-preset="Plata Ley 925">Plata 925</button>
+          <button type="button" class="material-chip" data-material-preset="Oro Rosado 18K">Oro Rosado 18K</button>
         </div>
 
         <div class="form-field">
@@ -976,20 +1002,20 @@
   <div class="modal-backdrop" id="adminLoginModal" hidden aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="adminLoginTitle">
     <div class="modal-card modal-card--login">
       <button type="button" class="modal-close" id="closeAdminLoginBtn" aria-label="Cerrar acceso">&times;</button>
-      <form class="upload-form" id="adminLoginForm">
+      <form class="upload-form" id="adminLoginForm" method="post" autocomplete="on">
         <span class="modal-eyebrow">Gestión de tienda</span>
         <h2 class="modal-title" id="adminLoginTitle">Acceso Brilla Más</h2>
         <p class="modal-desc">Ingresa con la cuenta autorizada para publicar o administrar joyas del catálogo.</p>
 
         <div class="form-field">
           <label for="adminEmailInput">Correo electrónico</label>
-          <input type="email" id="adminEmailInput" placeholder="joyeriabrillamas@gmail.com" autocomplete="username" required />
+          <input type="email" name="username" id="adminEmailInput" placeholder="joyeriabrillamas@gmail.com" autocomplete="username" required />
         </div>
 
         <div class="form-field">
           <label for="adminPassInput">Contraseña</label>
           <div class="password-input-wrap">
-            <input type="password" id="adminPassInput" placeholder="••••••••" autocomplete="current-password" required />
+            <input type="password" name="password" id="adminPassInput" placeholder="••••••••" autocomplete="current-password" required />
             <button
               type="button"
               class="password-toggle-btn"
@@ -1011,6 +1037,12 @@
             </button>
           </div>
         </div>
+
+        <label class="login-remember-row" for="rememberAdminCheck">
+          <input type="checkbox" id="rememberAdminCheck" checked />
+          <span>Recordar usuario y mantener sesión abierta</span>
+        </label>
+        <small class="field-hint">Al ingresar, tu navegador te permitirá guardar usuario y contraseña para entrar con un toque.</small>
 
         <p class="login-error" id="adminLoginError" hidden>Correo o contraseña incorrectos. Verifica tus datos e intenta de nuevo.</p>
 
@@ -1085,6 +1117,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="app.js?v=20261219e"></script>
+  <script src="app.js?v=20261222"></script>
 </body>
 </html>
