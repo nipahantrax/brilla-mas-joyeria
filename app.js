@@ -10,6 +10,7 @@ const CONFIG = {
   // Número oficial de WhatsApp en Bolivia (sin '+' ni espacios)
   WHATSAPP_NUMBER: '59163965648',
   WHATSAPP_DISPLAY: '+591 639 65648',
+  PUBLIC_SITE_URL: 'https://joyeria-brilla-mas.vercel.app',
 
   // Proyecto Supabase (llave pública Publishable protegida por RLS + Auth)
   SUPABASE_URL: 'https://osqqmmscrvphfxmlahas.supabase.co',
@@ -726,6 +727,62 @@ function buildWhatsAppUrl(message) {
   return `https://wa.me/${cleanPhone}?text=${encodeURIComponent(message)}`;
 }
 
+function buildProductShareUrl(productId) {
+  const isLocal =
+    window.location.protocol === 'file:' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1';
+  const baseUrl = isLocal
+    ? CONFIG.PUBLIC_SITE_URL
+    : `${window.location.origin}${window.location.pathname}`;
+  const url = new URL(baseUrl);
+  if (productId) {
+    url.searchParams.set('joya', productId);
+  }
+  return url.toString();
+}
+
+function syncBrowserUrlWithProduct(productId) {
+  if (!window.history?.replaceState || window.location.protocol === 'file:') return;
+  try {
+    const url = new URL(window.location.href);
+    if (productId) {
+      url.searchParams.set('joya', productId);
+    } else {
+      url.searchParams.delete('joya');
+    }
+    window.history.replaceState(null, '', url.toString());
+  } catch {
+    // Ignorar si la URL no permite actualización
+  }
+}
+
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback manual abajo
+    }
+  }
+  try {
+    const temp = document.createElement('textarea');
+    temp.value = text;
+    temp.setAttribute('readonly', '');
+    temp.style.position = 'fixed';
+    temp.style.opacity = '0';
+    document.body.appendChild(temp);
+    temp.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(temp);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 async function loadCategoriesFromSupabase() {
   if (!supabaseClient) return;
   try {
@@ -1061,22 +1118,29 @@ function refreshModalWhatsAppLink() {
   if (!product) return;
   const occasionSelect = document.getElementById('modalOccasionSelect');
   const occasion = occasionSelect ? occasionSelect.value : 'Promesa / Regalo';
+  const productUrl = buildProductShareUrl(product.id);
 
   const waMessage = [
-    `Hola Brilla Más, me interesa consultar disponibilidad y detalle de esta pieza:`,
+    `Hola Brilla Más, quiero comprar / consultar disponibilidad de esta joya:`,
     `• Pieza: ${product.nombre}`,
+    `• Material: ${product.material}`,
+    `• Colección: ${product.categoria}`,
     `• Ocasión para tarjeta: ${occasion}`,
     `• Código: ${product.id}`,
+    `• Ver joya directo: ${productUrl}`,
   ].join('\n');
 
   document.getElementById('modalWhatsappBtn').href = buildWhatsAppUrl(waMessage);
 }
 
 function openProductModal(productId) {
-  const product = state.products.find((p) => p.id === productId);
+  const product = state.products.find(
+    (p) => String(p.id).toLowerCase() === String(productId || '').toLowerCase()
+  );
   if (!product) return;
 
   state.selectedProduct = product;
+  syncBrowserUrlWithProduct(product.id);
 
   const modalImg = document.getElementById('modalImg');
   modalImg.src = product.imagen_url;
@@ -1121,6 +1185,7 @@ function openProductModal(productId) {
 function closeProductModal() {
   const backdrop = document.getElementById('productModal');
   if (!backdrop || backdrop.hidden) return;
+  syncBrowserUrlWithProduct(null);
   backdrop.classList.remove('is-open');
   backdrop.setAttribute('aria-hidden', 'true');
   setTimeout(() => {
@@ -1133,12 +1198,32 @@ function closeProductModal() {
    7. BOLSA DE CONSULTA Y TOAST NOTIFICATION
    ============================================================================ */
 let toastTimer = null;
+let currentToastAction = null;
 
-function showToast(title, subtitle = 'Puedes enviar tu resumen por WhatsApp cuando gustes.', showBagAction = true) {
+function showToast(
+  title,
+  subtitle = 'Puedes enviar tu resumen por WhatsApp cuando gustes.',
+  showBagAction = true,
+  customAction = null
+) {
   const toast = document.getElementById('toastNotification');
+  const actionBtn = document.getElementById('toastViewBagBtn');
   document.getElementById('toastTitle').textContent = title;
   document.getElementById('toastSub').textContent = subtitle;
-  document.getElementById('toastViewBagBtn').hidden = !showBagAction;
+
+  if (customAction && typeof customAction.onClick === 'function') {
+    currentToastAction = customAction.onClick;
+    actionBtn.textContent = customAction.label || 'Ver';
+    actionBtn.hidden = false;
+  } else if (showBagAction) {
+    currentToastAction = null;
+    actionBtn.textContent = 'Ver bolsa';
+    actionBtn.hidden = false;
+  } else {
+    currentToastAction = null;
+    actionBtn.hidden = true;
+  }
+
   toast.hidden = false;
   requestAnimationFrame(() => toast.classList.add('is-visible'));
 
@@ -1148,7 +1233,7 @@ function showToast(title, subtitle = 'Puedes enviar tu resumen por WhatsApp cuan
     setTimeout(() => {
       toast.hidden = true;
     }, 340);
-  }, 4200);
+  }, 4600);
 }
 
 function addToBag(product) {
@@ -1221,7 +1306,7 @@ function updateBagUI(animateBadge) {
     .join('');
 
   const lines = state.bag.map(
-    (i) => `• ${i.nombre} (${i.id}) ×${i.qty}`
+    (i) => `• ${i.nombre} (${i.id}) ×${i.qty} — ${buildProductShareUrl(i.id)}`
   );
   const summaryMsg = [
     'Hola Brilla Más, deseo consultar disponibilidad, tallas y cotización de estas piezas:',
@@ -1537,8 +1622,10 @@ if ('scrollRestoration' in history) {
   history.scrollRestoration = 'manual';
 }
 
-document.addEventListener('DOMContentLoaded', () => {
-  if (!window.location.hash) {
+document.addEventListener('DOMContentLoaded', async () => {
+  const initialJoyaId = new URLSearchParams(window.location.search).get('joya')?.trim() || '';
+
+  if (!window.location.hash && !initialJoyaId) {
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
@@ -1553,9 +1640,21 @@ document.addEventListener('DOMContentLoaded', () => {
   initV2Showcase();
   initTestimonials();
   initScrollReveal();
-  loadCatalogFromSupabase();
-  loadCategoriesFromSupabase();
   initSupabaseAuth();
+  loadCategoriesFromSupabase();
+  await loadCatalogFromSupabase();
+
+  if (initialJoyaId) {
+    const matchedProduct = state.products.find(
+      (p) => String(p.id).toLowerCase() === initialJoyaId.toLowerCase()
+    );
+    if (matchedProduct) {
+      document.getElementById('catalogo')?.scrollIntoView({ behavior: 'instant', block: 'start' });
+      openProductModal(matchedProduct.id);
+    } else {
+      showToast('Pieza no encontrada', 'La joya del enlace ya no está disponible. Explora el catálogo.', false);
+    }
+  }
 
   // Header + botón flotante de WhatsApp
   const header = document.getElementById('siteHeader');
@@ -2234,12 +2333,29 @@ document.addEventListener('DOMContentLoaded', () => {
   const uploadMaterialSelect = document.getElementById('uploadMaterialSelect');
   const uploadMaterialDetailInput = document.getElementById('uploadMaterial');
   const materialQuickChips = document.getElementById('materialQuickChips');
+  const uploadShareLinkInput = document.getElementById('uploadShareLinkInput');
+  const copyUploadShareLinkBtn = document.getElementById('copyUploadShareLinkBtn');
   let pendingImageBlob = null;
   let pendingImageContentType = '';
   let pendingImageExt = '';
   let pendingPreviewObjectUrl = '';
+  let pendingNewProductId = '';
   let editingProductId = null;
   let editingOriginalImageUrl = '';
+
+  function generateCustomProductId() {
+    return `BM-C${Date.now().toString(36).toUpperCase()}`;
+  }
+
+  copyUploadShareLinkBtn?.addEventListener('click', async () => {
+    const linkVal = uploadShareLinkInput?.value || '';
+    const copied = await copyTextToClipboard(linkVal);
+    showToast(
+      copied ? 'Link copiado' : 'No se pudo copiar',
+      copied ? linkVal : 'Copia el enlace manualmente desde el campo.',
+      false
+    );
+  });
 
   const MATERIAL_PRESET_PREFIXES = [
     'Plata 950 · Baño de Oro',
@@ -2332,12 +2448,16 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     editingProductId = null;
     editingOriginalImageUrl = '';
+    pendingNewProductId = generateCustomProductId();
     uploadForm.reset();
     clearPendingImage();
     setUploadPreview('');
-    if (uploadModalEyebrow) uploadModalEyebrow.textContent = 'Catálogo Brilla Más';
+    if (uploadModalEyebrow) uploadModalEyebrow.textContent = `Nueva pieza · ${pendingNewProductId}`;
     if (uploadModalTitle) uploadModalTitle.textContent = 'Añadir Nueva Pieza';
     if (uploadSubmitSpan) uploadSubmitSpan.textContent = 'Publicar en el catálogo';
+    if (uploadShareLinkInput) {
+      uploadShareLinkInput.value = buildProductShareUrl(pendingNewProductId);
+    }
     const dispInput = document.getElementById('uploadDisponible');
     if (dispInput) dispInput.value = 'Disponible · Estuche champagne + tarjeta dedicada';
     applyMaterialToForm('Plata 950');
@@ -2400,6 +2520,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const isAbsoluteUrl = /^https?:\/\//i.test(product.imagen_url || '');
     uploadUrlInput.value = isAbsoluteUrl ? product.imagen_url : '';
+    if (uploadShareLinkInput) {
+      uploadShareLinkInput.value = buildProductShareUrl(product.id);
+    }
     setUploadPreview(product.imagen_url || '');
 
     if (inlineNewCatBox) inlineNewCatBox.hidden = true;
@@ -2573,7 +2696,9 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    const targetId = isEditing ? editingProductId : `BM-C${Date.now().toString(36).toUpperCase()}`;
+    const targetId = isEditing
+      ? editingProductId
+      : pendingNewProductId || generateCustomProductId();
     let uploadedStoragePath = null;
     let finalImageUrl = isEditing
       ? manualUrl || editingOriginalImageUrl || FALLBACK_PRODUCTS[0].imagen_url
@@ -2698,11 +2823,23 @@ document.addEventListener('DOMContentLoaded', () => {
         state.catalogSource = 'supabase';
         activateCategoryFilter('Todos', false);
 
+        const publishedShareUrl = buildProductShareUrl(insertedRow.id || targetId);
         uploadForm.reset();
         if (inlineNewCatBox) inlineNewCatBox.hidden = true;
         renderCategoryManagerList();
         closeUploadModal();
-        showToast(`${nombre} publicado`, 'Ya está visible para todos en el catálogo.', false);
+        showToast(
+          `${nombre} publicado`,
+          `Link listo: ${publishedShareUrl}`,
+          false,
+          {
+            label: 'Copiar link',
+            onClick: async () => {
+              const ok = await copyTextToClipboard(publishedShareUrl);
+              if (ok) showToast('Enlace copiado', publishedShareUrl, false);
+            },
+          }
+        );
       }
     } catch (err) {
       console.error('Error guardando pieza:', err);
@@ -2739,6 +2876,17 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  document.getElementById('modalCopyLinkBtn')?.addEventListener('click', async () => {
+    if (!state.selectedProduct) return;
+    const shareUrl = buildProductShareUrl(state.selectedProduct.id);
+    const copied = await copyTextToClipboard(shareUrl);
+    showToast(
+      copied ? 'Enlace de la joya copiado' : 'No se pudo copiar',
+      copied ? shareUrl : 'Copia el enlace desde la barra del navegador.',
+      false
+    );
+  });
+
   document.getElementById('modalAddBagBtn').addEventListener('click', () => {
     addToBag(state.selectedProduct);
     closeProductModal();
@@ -2746,7 +2894,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('openBagBtn').addEventListener('click', openBagDrawer);
   document.getElementById('closeBagBtn').addEventListener('click', closeBagDrawer);
-  document.getElementById('toastViewBagBtn').addEventListener('click', openBagDrawer);
+  document.getElementById('toastViewBagBtn').addEventListener('click', () => {
+    if (typeof currentToastAction === 'function') {
+      currentToastAction();
+      return;
+    }
+    openBagDrawer();
+  });
 
   document.getElementById('bagDrawer').addEventListener('click', (e) => {
     if (e.target.id === 'bagDrawer') closeBagDrawer();

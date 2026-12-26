@@ -12,7 +12,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Plus+Jakarta+Sans:wght@300;400;500;600&display=swap" rel="stylesheet" />
 
-  <link rel="stylesheet" href="styles.css?v=20261222" />
+  <link rel="stylesheet" href="styles.css?v=20261225" />
 </head>
 <body>
   <!-- =====================================================================
@@ -826,11 +826,20 @@
 
         <div class="modal-actions">
           <a href="#" class="btn-primary" id="modalWhatsappBtn" target="_blank" rel="noopener">
-            <span>Consultar disponibilidad por WhatsApp</span>
+            <span>Comprar / Consultar por WhatsApp</span>
           </a>
-          <button type="button" class="btn-secondary" id="modalAddBagBtn">
-            Añadir a mi selección
-          </button>
+          <div class="modal-actions-secondary">
+            <button type="button" class="btn-secondary" id="modalAddBagBtn">
+              Añadir a mi selección
+            </button>
+            <button type="button" class="btn-secondary btn-copy-link" id="modalCopyLinkBtn" title="Copiar enlace directo de esta joya">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <span>Copiar link</span>
+            </button>
+          </div>
         </div>
 
         <div class="modal-admin-bar" id="modalAdminBar" hidden>
@@ -987,6 +996,15 @@
           <textarea id="uploadDesc" rows="2" placeholder="Significado, detalles del engaste o qué incluye..."></textarea>
         </div>
 
+        <div class="form-field">
+          <label for="uploadShareLinkInput">Link directo automático de la joya (para WhatsApp y redes)</label>
+          <div class="category-select-row">
+            <input type="text" id="uploadShareLinkInput" readonly aria-label="Link directo automático de la joya" />
+            <button type="button" class="btn-add-cat-inline" id="copyUploadShareLinkBtn">Copiar</button>
+          </div>
+          <small class="field-hint">Cuando un cliente pulse comprar en esta pieza, este enlace llegará directo a tu WhatsApp.</small>
+        </div>
+
         <div class="modal-actions">
           <button type="submit" class="btn-primary" id="uploadSubmitBtn">
             <span>Publicar en el catálogo</span>
@@ -1117,6 +1135,6 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="app.js?v=20261222"></script>
+  <script src="app.js?v=20261225"></script>
 </body>
 </html>
